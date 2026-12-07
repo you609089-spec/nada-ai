@@ -85,7 +85,6 @@
   <input id="q" placeholder="اكتب رسالتك هنا..." maxlength="2000" autocomplete="off">
   <button id="send">إرسال</button>
 </form>
-
 <script>
 const chat = document.getElementById("chat");
 const form = document.getElementById("form");
@@ -97,4 +96,82 @@ let mode = "general";
 let messages = [];
 
 function greet() {
-  chat.inner
+  chat.innerHTML = `
+    <div class="blessing">
+      <span class="orn">✦ ❁ ✦ ❁ ✦</span>
+      اللهم صلِّ وسلّم وبارك على سيدنا محمد ﷺ
+      <span class="orn">✦ ❁ ✦ ❁ ✦</span>
+    </div>`;
+  addMessage("أهلاً، أنا yn.Ai. اختر من الخيارات، واكتب رسالتك.", "bot");
+}
+
+function newChat() {
+  messages = [];
+  greet();
+}
+
+function setMode(m) {
+  mode = m;
+  document.body.className = m;
+  document.querySelectorAll(".opt").forEach(b =>
+    b.classList.toggle("active", b.dataset.mode === m));
+  modeLabel.textContent = m === "translate" ? "مترجم عربي - إنجليزي" : "أسئلة عامة";
+  panel.classList.remove("open");
+  newChat();
+}
+
+document.getElementById("optBtn").addEventListener("click", () =>
+  panel.classList.toggle("open"));
+document.getElementById("newBtn").addEventListener("click", newChat);
+document.querySelectorAll(".opt").forEach(b =>
+  b.addEventListener("click", () => setMode(b.dataset.mode)));
+
+function addMessage(text, who) {
+  const div = document.createElement("div");
+  div.className = "msg " + who;
+  div.textContent = text;
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+  return div;
+}
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const question = input.value.trim();
+  if (!question) return;
+
+  const history = messages.slice();
+  messages.push({ role: "user", content: question });
+  addMessage(question, "user");
+  input.value = "";
+  btn.disabled = true;
+  const typing = addMessage("يكتب...", "bot typing");
+
+  try {
+    const res = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, mode, history })
+    });
+    const data = await res.json();
+    if (data.answer) {
+      messages.push({ role: "assistant", content: data.answer });
+      addMessage(data.answer, "bot");
+    } else {
+      messages.pop();
+      addMessage(data.error || "صار خطأ، حاول مرة ثانية", "bot");
+    }
+  } catch {
+    messages.pop();
+    addMessage("تعذر الاتصال، حاول لاحقاً", "bot");
+  }
+
+  typing.remove();
+  btn.disabled = false;
+  input.focus();
+});
+
+setMode("general");
+</script>
+</body>
+</html>
