@@ -7,7 +7,7 @@ from google.genai import types
 
 app = Flask(__name__, static_folder="static")
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 DAILY_LIMIT = 3
 MAX_QUESTION_CHARS = 1000
