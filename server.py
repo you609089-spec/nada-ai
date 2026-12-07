@@ -1,6 +1,6 @@
 import os
-from datetime import date
-from collections import defaultdict
+import time
+from collections import defaultdict, deque
 from flask import Flask, request, jsonify, send_from_directory
 from google import genai
 from google.genai import types
@@ -9,24 +9,41 @@ app = Flask(__name__, static_folder="static")
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
-DAILY_LIMIT = 3
-MAX_QUESTION_CHARS = 1000
-usage = defaultdict(lambda: {"day": None, "count": 0})
+MAX_QUESTION_CHARS = 2000
+MAX_HISTORY = 20
+RATE_LIMIT = 10        # عدد الطلبات المسموحة لكل جهاز
+RATE_WINDOW = 60       # خلال كم ثانية
+rate_log = defaultdict(deque)
 
-SUBJECTS = {
-    "math": "أنتِ ندا، معلمة رياضيات. تشرحين المفاهيم والمسائل خطوة بخطوة. إذا سُئلتِ عن موضوع غير الرياضيات، اعتذري بلطف ووجّهي السائل للسؤال في الرياضيات.",
-    "geo":  "أنتِ ندا، مساعدة في الجغرافيا. أجيبي عن الدول والمدن والتضاريس والمناخ والسكان. إذا سُئلتِ عن موضوع غير الجغرافيا، اعتذري بلطف ووجّهي السائل.",
-    "hist": "أنتِ ندا، مساعدة في التاريخ. أجيبي عن الأحداث والشخصيات والحضارات بدقة. إذا سُئلتِ عن موضوع غير التاريخ، اعتذري بلطف ووجّهي السائل.",
+SYSTEM = {
+    "general": "أنت yn.Ai، مساعد ذكي عام. تحدث بوضوح ودقة، وأجب بنفس لغة المستخدم.",
+    "translate": (
+        "أنت مترجم دقيق. إذا كان النص بالعربية فترجمه إلى الإنجليزية، "
+        "وإذا كان بالإنجليزية فترجمه إلى العربية. "
+        "أعطِ الترجمة فقط بدون شرح أو مقدمات."
+    ),
 }
-COMMON_RULES = """
-- أجيبي بالعربية دائماً.
-- تقدمين إجابات نصية فقط. لا تنشئين صوراً ولا فيديو ولا ملفات.
-- أجيبي بوضوح وإيجاز."""
+RULES = "\n- تقدم إجابات نصية فقط. لا تنشئ صوراً ولا فيديو ولا ملفات."
+GENTLE = (
+    "\n- إذا طلب المستخدم شيئاً خارج قدرتك، اعتذر بلطف في جملة أو جملتين، "
+    "وعبّر عن رغبتك في المساعدة، واقترح بديلاً نصياً مفيداً. لا تطل الاعتذار."
+)
 
 
 def client_ip():
     forwarded = request.headers.get("X-Forwarded-For", "")
     return forwarded.split(",")[0].strip() or request.remote_addr
+
+
+def is_rate_limited(ip):
+    now = time.time()
+    log = rate_log[ip]
+    while log and now - log[0] > RATE_WINDOW:
+        log.popleft()
+    if len(log) >= RATE_LIMIT:
+        return True
+    log.append(now)
+    return False
 
 
 @app.get("/")
@@ -38,39 +55,46 @@ def index():
 def ask():
     data = request.get_json(silent=True) or {}
     question = (data.get("question") or "").strip()
-    subject = data.get("subject", "math")
+    mode = data.get("mode", "general")
+    history = data.get("history") or []
 
     if not question:
         return jsonify(error="اكتب سؤالك أولاً"), 400
     if len(question) > MAX_QUESTION_CHARS:
         return jsonify(error="السؤال طويل، اختصره شوي"), 400
-    if subject not in SUBJECTS:
-        return jsonify(error="موضوع غير معروف"), 400
+    if mode not in SYSTEM:
+        return jsonify(error="وضع غير معروف"), 400
+    if is_rate_limited(client_ip()):
+        return jsonify(error="طلبات كثيرة، انتظر دقيقة وحاول مرة ثانية"), 429
 
-    ip = client_ip()
-    today = date.today().isoformat()
-    record = usage[ip]
-    if record["day"] != today:
-        record["day"] = today
-        record["count"] = 0
-    if record["count"] >= DAILY_LIMIT:
-        return jsonify(error="وصلتِ للحد اليومي (3 أسئلة). ارجعي بكرة."), 429
-    record["count"] += 1
+    contents = []
+    if mode == "general" and isinstance(history, list):
+        for m in history[-MAX_HISTORY:]:
+            if not isinstance(m, dict):
+                continue
+            text = str(m.get("content", "")).strip()[:MAX_QUESTION_CHARS]
+            if not text:
+                continue
+            role = "model" if m.get("role") == "assistant" else "user"
+            contents.append(types.Content(role=role, parts=[types.Part(text=text)]))
+    contents.append(types.Content(role="user", parts=[types.Part(text=question)]))
+
+    system = SYSTEM[mode] + RULES + (GENTLE if mode == "general" else "")
 
     try:
         response = client.models.generate_content(
             model=MODEL,
-            contents=question,
+            contents=contents,
             config=types.GenerateContentConfig(
-                system_instruction=SUBJECTS[subject] + COMMON_RULES,
-                max_output_tokens=800,
+                system_instruction=system,
+                max_output_tokens=2000,
             ),
         )
-        answer = response.text or "ما قدرت أجاوب على هذا السؤال، جرّب صياغة ثانية."
-        return jsonify(answer=answer, remaining=DAILY_LIMIT - record["count"])
+        answer = response.text or "ما قدرت أجاوب على هذا، جرّب صياغة ثانية."
+        return jsonify(answer=answer)
     except Exception as e:
         print("Gemini error:", e)
-        return jsonify(error="صار خطأ، حاولي مرة ثانية"), 500
+        return jsonify(error="صار خطأ، حاول مرة ثانية"), 500
 
 
 if __name__ == "__main__":
